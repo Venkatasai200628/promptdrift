@@ -6,7 +6,7 @@ import json
 from abc import ABC, abstractmethod
 from typing import Any
 
-from promptdrift.models.result import ModelResponse, ToolCall
+from promptdrift.models.result import ModelResponse
 
 
 def _reject_json_constant(_token: str) -> Any:
@@ -26,28 +26,13 @@ def normalize_tool_arguments(arguments: Any) -> dict[str, Any] | str:
     if isinstance(arguments, str):
         try:
             parsed = json.loads(arguments, parse_constant=_reject_json_constant)
-        except ValueError:
+        except (ValueError, RecursionError):
             return arguments
         return parsed if isinstance(parsed, dict) else arguments
     try:
         return json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError):
         return repr(arguments)
-
-
-def normalize_tool_call(value: Any) -> ToolCall | None:
-    """Normalize a provider tool call, ignoring entries without a usable name."""
-    if not isinstance(value, dict):
-        return None
-    name = value.get("name")
-    if not isinstance(name, str) or not name:
-        return None
-    call_id = value.get("id")
-    return ToolCall(
-        id=call_id if isinstance(call_id, str) else "",
-        name=name,
-        arguments=normalize_tool_arguments(value.get("arguments", {})),
-    )
 
 
 class Provider(ABC):

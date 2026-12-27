@@ -25,12 +25,16 @@ def _strict_json_loads(value: str) -> Any:
 
 
 def _contains_non_finite(value: Any) -> bool:
-    if isinstance(value, float):
-        return not math.isfinite(value)
-    if isinstance(value, dict):
-        return any(_contains_non_finite(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_contains_non_finite(item) for item in value)
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
     return False
 
 
@@ -163,7 +167,7 @@ def evaluate_assertion(assertion: Assertion, response: ModelResponse) -> Evaluat
             if isinstance(arguments, str):
                 try:
                     arguments = _strict_json_loads(arguments)
-                except ValueError:
+                except (ValueError, RecursionError):
                     return _result(
                         assertion,
                         False,

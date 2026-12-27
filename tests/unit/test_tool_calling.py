@@ -305,6 +305,18 @@ class TestMockProviderToolCalls:
         assert result.output == prompt[:40]
         assert result.tool_calls == []
 
+    def test_scripted_fixture_rejects_nameless_tool_call(self):
+        provider = MockProvider(ProviderConfig(type="mock", model="local-echo"))
+        prompt = json.dumps({"tool_calls": [{"id": "1", "arguments": {}}]})
+        with pytest.raises(ProviderResponseError):
+            provider.complete(prompt, temperature=0, max_output_tokens=500)
+
+    def test_scripted_fixture_rejects_malformed_tool_call(self):
+        provider = MockProvider(ProviderConfig(type="mock", model="local-echo"))
+        prompt = json.dumps({"tool_calls": ["not-a-dict"]})
+        with pytest.raises(ProviderResponseError):
+            provider.complete(prompt, temperature=0, max_output_tokens=500)
+
 
 @pytest.mark.parametrize(
     ("arguments", "expected"),
@@ -325,6 +337,11 @@ class TestMockProviderToolCalls:
 )
 def test_normalize_tool_arguments_preserves_non_object_payloads(arguments, expected):
     assert normalize_tool_arguments(arguments) == expected
+
+
+def test_normalize_tool_arguments_preserves_decoder_recursion_payload():
+    arguments = "[" * 5000 + "]" * 5000
+    assert normalize_tool_arguments(arguments) == arguments
 
 
 class TestToolAssertionEvaluators:
@@ -482,6 +499,31 @@ class TestToolAssertionEvaluators:
         assert not result.passed
         assert "non-finite" in result.reason
 
+    def test_deeply_nested_non_finite_arguments_do_not_exhaust_recursion(self):
+        nested: dict = {}
+        current = nested
+        for _ in range(1500):
+            child: dict = {}
+            current["child"] = child
+            current = child
+        current["value"] = float("nan")
+
+        result = evaluate_assertion(
+            Assertion(type="tool_arguments_schema", name="lookup_order", schema={}),
+            response(tool_calls=[ToolCall(id="1", name="lookup_order", arguments=nested)]),
+        )
+        assert not result.passed
+        assert "non-finite" in result.reason
+
+    def test_deeply_nested_argument_json_fails_without_raising(self):
+        arguments = "[" * 5000 + "]" * 5000
+        result = evaluate_assertion(
+            Assertion(type="tool_arguments_schema", name="lookup_order", schema={"type": "object"}),
+            response(tool_calls=[ToolCall(id="1", name="lookup_order", arguments=arguments)]),
+        )
+        assert not result.passed
+        assert "not valid JSON" in result.reason
+
     def test_no_tool_called_passes_and_fails(self):
         assertion = Assertion(type="no_tool_called")
         assert evaluate_assertion(assertion, response()).passed
@@ -549,6 +591,36 @@ class TestToolAssertionValidation:
             ),
         )
         assert result.passed
+
+    def test_local_reference_targets_are_checked_for_remote_references(self):
+        with pytest.raises(ValidationError, match="local fragments"):
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={
+                    "type": "object",
+                    "properties": {"x": {"$ref": "#/examples/0"}},
+                    "examples": [{"$ref": "https://example.test/remote"}],
+                },
+            )
+
+    def test_local_reference_cycles_do_not_recurse_forever(self):
+        Assertion(
+            type="tool_arguments_schema",
+            name="lookup_order",
+            schema={"$defs": {"node": {"$ref": "#/$defs/node"}}},
+        )
+
+    def test_draft3_extends_is_checked_for_remote_references(self):
+        with pytest.raises(ValidationError, match="local fragments"):
+            Assertion(
+                type="tool_arguments_schema",
+                name="lookup_order",
+                schema={
+                    "$schema": "http://json-schema.org/draft-03/schema#",
+                    "extends": {"$ref": "https://example.test/remote"},
+                },
+            )
 
     def test_no_tool_called_rejects_configuration(self):
         with pytest.raises(ValidationError, match="do not accept"):

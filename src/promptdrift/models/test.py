@@ -151,34 +151,72 @@ _SCHEMA_SINGLE_KEYWORDS = frozenset(
         "not",
         "items",
         "contentSchema",
+        "extends",
+        "disallow",
+        "type",
     }
 )
 
 
-def _check_local_references(value: Any) -> None:
+def _resolve_local_reference(root: Any, reference: str) -> Any:
+    """Resolve a local JSON Pointer fragment against the root schema."""
+    if reference == "#":
+        return root
+    if not reference.startswith("#/"):
+        return None
+    current = root
+    for raw_token in reference[2:].split("/"):
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict) and token in current:
+            current = current[token]
+        elif isinstance(current, list) and token.isdigit():
+            index = int(token)
+            if index >= len(current):
+                return None
+            current = current[index]
+        else:
+            return None
+    return current
+
+
+def _check_local_references(
+    value: Any, *, root: Any = None, visited: set[str] | None = None
+) -> None:
     """Block remote references at schema positions, not inside literal data.
 
     Traversing every mapping would reject valid schemas whose ``const``, ``enum``,
-    ``default`` or ``examples`` contain a literal ``$ref`` key.
+    ``default`` or ``examples`` contain a literal ``$ref`` key. Local references
+    are followed so a schema reached through a pointer is still checked.
     """
     if not isinstance(value, dict):
         return
+    if root is None:
+        root = value
+    if visited is None:
+        visited = set()
     for key, item in value.items():
-        if key in REFERENCE_KEYWORDS and isinstance(item, str) and not item.startswith("#"):
-            raise ValueError("JSON schema references must be local fragments (#...)")
+        if key in REFERENCE_KEYWORDS and isinstance(item, str):
+            if not item.startswith("#"):
+                raise ValueError("JSON schema references must be local fragments (#...)")
+            if item in visited:
+                continue
+            visited.add(item)
+            target = _resolve_local_reference(root, item)
+            if target is not None:
+                _check_local_references(target, root=root, visited=visited)
     for keyword, item in value.items():
         if keyword in _SCHEMA_MAP_KEYWORDS and isinstance(item, dict):
             for subschema in item.values():
-                _check_local_references(subschema)
+                _check_local_references(subschema, root=root, visited=visited)
         elif keyword in _SCHEMA_LIST_KEYWORDS and isinstance(item, list):
             for subschema in item:
-                _check_local_references(subschema)
+                _check_local_references(subschema, root=root, visited=visited)
         elif keyword in _SCHEMA_SINGLE_KEYWORDS:
             if isinstance(item, dict):
-                _check_local_references(item)
+                _check_local_references(item, root=root, visited=visited)
             elif isinstance(item, list):  # Draft-07 tuple form of `items`.
                 for subschema in item:
-                    _check_local_references(subschema)
+                    _check_local_references(subschema, root=root, visited=visited)
 
 
 class Evaluator(BaseModel):

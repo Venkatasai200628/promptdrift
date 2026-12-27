@@ -7,9 +7,10 @@ import re
 import time
 from collections.abc import Callable
 
+from promptdrift.errors import ProviderResponseError
 from promptdrift.models.result import ModelResponse, ToolCall
 
-from .base import Provider, normalize_tool_call
+from .base import Provider, normalize_tool_arguments
 from .resilience import RequestBudget, ResilienceExecutor
 
 
@@ -27,12 +28,21 @@ def _scripted_response(prompt: str) -> tuple[str, list[ToolCall]]:
         return prompt, []
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_calls"), list):
         return prompt, []
-    tool_calls = [
-        call
-        for item in payload["tool_calls"]
-        for call in [normalize_tool_call(item)]
-        if call is not None
-    ]
+    tool_calls: list[ToolCall] = []
+    for item in payload["tool_calls"]:
+        if not isinstance(item, dict):
+            raise ProviderResponseError("Mock fixture contained a malformed tool call")
+        name = item.get("name")
+        if not isinstance(name, str) or not name:
+            raise ProviderResponseError("Mock fixture contained a tool call without a name")
+        call_id = item.get("id")
+        tool_calls.append(
+            ToolCall(
+                id=call_id if isinstance(call_id, str) else "",
+                name=name,
+                arguments=normalize_tool_arguments(item.get("arguments", {})),
+            )
+        )
     output = payload.get("output", "")
     return (output if isinstance(output, str) else ""), tool_calls
 

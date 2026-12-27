@@ -142,9 +142,10 @@ tool calls are supported.
 
 ### `tool_arguments_schema`
 
-Passes when **every** call to the specified tool has arguments that conform to the
-provided [JSON Schema](https://json-schema.org/). Arguments may be provider-native
-objects or JSON strings; malformed JSON and non-object payloads fail the assertion.
+Passes when the named tool is called and **every** call to it has arguments that
+conform to the provided [JSON Schema](https://json-schema.org/). The assertion
+fails if the tool is not called. Arguments may be provider-native objects or JSON
+strings; malformed JSON and non-object payloads fail the assertion.
 
 ```yaml
 - type: tool_arguments_schema
