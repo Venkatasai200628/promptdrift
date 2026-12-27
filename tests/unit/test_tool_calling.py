@@ -515,11 +515,18 @@ class TestToolAssertionEvaluators:
         assert not result.passed
         assert "non-finite" in result.reason
 
-    def test_deeply_nested_argument_json_fails_without_raising(self):
-        arguments = "[" * 5000 + "]" * 5000
+    def test_argument_json_decoder_recursion_fails_safely(self, monkeypatch):
+        def raise_recursion(_value: str):
+            raise RecursionError("decoder limit")
+
+        monkeypatch.setattr(
+            "promptdrift.evaluators.deterministic._strict_json_loads", raise_recursion
+        )
         result = evaluate_assertion(
             Assertion(type="tool_arguments_schema", name="lookup_order", schema={"type": "object"}),
-            response(tool_calls=[ToolCall(id="1", name="lookup_order", arguments=arguments)]),
+            response(
+                tool_calls=[ToolCall(id="1", name="lookup_order", arguments='{"order_id":"A-1"}')]
+            ),
         )
         assert not result.passed
         assert "not valid JSON" in result.reason
