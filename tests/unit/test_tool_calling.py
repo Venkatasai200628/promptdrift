@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,10 +12,12 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from promptdrift.engine.baseline import write_baseline
+from promptdrift.engine.monitor import monitor_suite
 from promptdrift.engine.runner import run_suite
 from promptdrift.errors import ProviderResponseError
 from promptdrift.evaluators import evaluate_assertion
-from promptdrift.models import Config, ProviderConfig, ToolCall
+from promptdrift.models import Config, ProviderConfig, RegressionReport, TestRun, ToolCall
 from promptdrift.models import TestCase as DriftTestCase
 from promptdrift.models.result import ModelResponse
 from promptdrift.models.test import Assertion
@@ -22,7 +25,9 @@ from promptdrift.providers.anthropic import AnthropicProvider
 from promptdrift.providers.base import normalize_tool_arguments
 from promptdrift.providers.mock import MockProvider
 from promptdrift.providers.openai import OpenAIProvider
-from promptdrift.storage.snapshots import snapshot_from_report
+from promptdrift.storage.history import history_path, load_monitor_history, save_monitor_report
+from promptdrift.storage.snapshots import snapshot_directory, snapshot_from_report
+from promptdrift.storage.sqlite import record_report
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tools"
 ORDER_SCHEMA = {
@@ -580,3 +585,107 @@ def test_tool_contracts_end_to_end_without_argument_persistence():
 
     snapshot = snapshot_from_report(report, config, ["tool-case"], source="check")
     assert "ORDER-1004" not in snapshot.model_dump_json()
+
+
+def test_sqlite_history_does_not_persist_tool_argument_values(tmp_path):
+    secret = "PRIVATE_TOOL_ARGUMENT"
+    assertion = Assertion(
+        type="tool_arguments_schema",
+        name="lookup_order",
+        schema={**ORDER_SCHEMA, "additionalProperties": False},
+    )
+    failed = response(
+        "ok",
+        tool_calls=[
+            ToolCall(
+                id="1",
+                name="lookup_order",
+                arguments={"order_id": 42, "alice@secret.com": secret},
+            )
+        ],
+    )
+    evaluation = evaluate_assertion(assertion, failed)
+    assert not evaluation.passed
+    report = RegressionReport(
+        provider="mock",
+        model="echo",
+        tests=[
+            TestRun(
+                test_id="tool-case",
+                provider="mock",
+                model="echo",
+                input="prompt without tool arguments",
+                output="ok",
+                latency_ms=1,
+                evaluations=[evaluation],
+            )
+        ],
+    )
+
+    for store_raw_output in (False, True):
+        db_path = tmp_path / f"runs-{store_raw_output}.sqlite3"
+        record_report(report, db_path, store_raw_output=store_raw_output)
+        with sqlite3.connect(db_path) as db:
+            stored = db.execute("SELECT report_json FROM runs").fetchone()[0]
+        assert secret not in stored
+        assert "alice@secret.com" not in stored
+
+
+def test_monitor_artifacts_do_not_persist_tool_argument_values(tmp_path, monkeypatch):
+    secret = "PRIVATE_TOOL_ARGUMENT"
+    fixture = {
+        "output": "ok",
+        "tool_calls": [{"id": "1", "name": "lookup_order", "arguments": {"order_id": "ORDER-1"}}],
+    }
+    config = Config(
+        provider={"type": "mock", "model": "echo"},
+        tests=[
+            DriftTestCase(
+                id="tool-case",
+                prompt_text=json.dumps(fixture),
+                assertions=[
+                    Assertion(
+                        type="tool_arguments_schema",
+                        name="lookup_order",
+                        schema=ORDER_SCHEMA,
+                    )
+                ],
+            )
+        ],
+    )
+    path = tmp_path / "promptdrift.yaml"
+    path.write_text(json.dumps(config.model_dump(mode="json")), encoding="utf-8")
+    write_baseline(tmp_path / config.baseline.path, run_suite(config, path))
+
+    def fake_complete(self, prompt, *, temperature, max_output_tokens):
+        return ModelResponse(
+            output="ok",
+            latency_ms=1,
+            model="echo",
+            provider="mock",
+            tool_calls=[
+                ToolCall(
+                    id="1",
+                    name="lookup_order",
+                    arguments={"order_id": 42, "alice@secret.com": secret},
+                )
+            ],
+        )
+
+    monkeypatch.setattr(MockProvider, "complete", fake_complete)
+
+    report = monitor_suite(config, path, samples=2)
+    report_json = report.model_dump_json()
+    assert secret not in report_json
+    assert "alice@secret.com" not in report_json
+
+    snapshots = sorted(snapshot_directory(path).glob("*.json"))
+    assert snapshots
+    snapshot_json = snapshots[-1].read_text(encoding="utf-8")
+    assert secret not in snapshot_json
+    assert "alice@secret.com" not in snapshot_json
+
+    save_monitor_report(report, history_path(path))
+    history_json = json.dumps(load_monitor_history(history_path(path)))
+    assert secret not in history_json
+    assert "alice@secret.com" not in history_json

@@ -173,8 +173,10 @@ caught by explicit tool assertions; pair tool-only prompts with a named
 `tool_called` or `tool_arguments_schema` contract. Reserve `no_tool_called` for
 prompts that must not call any tool.
 
-Evaluation results name the tool and the failing schema keyword/path. Baselines
-and snapshots persist only assertion identifiers and pass/fail outcomes, and
+Evaluation results name the tool and the failing schema keyword/path. SQLite run
+history suppresses raw prompts/outputs and evaluation values by default, and
+response tool arguments are never copied into stored reports. Baselines and
+snapshots persist only assertion identifiers and pass/fail outcomes, and
 monitoring history stores only failed assertion identifiers — never argument
 payload values or argument keys.
 
